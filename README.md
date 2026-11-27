@@ -253,3 +253,9 @@ This section supplements the maintainer-authored README above. The original text
 - Recovering an emulator after a game crash
 - Comparing frame pacing before and after a configuration change
 - Rolling back a tuning profile that causes instability
+
+---
+
+## Repository navigation
+
+[Alphabetical file index](FILE_INDEX.md)
