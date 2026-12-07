@@ -1,5 +1,29 @@
 # 🎮 EMU OPS — AI-Powered Self-Healing Emulator
 
+<!-- BOOK-NAV-START -->
+## Contents
+
+| Chapter | Type |
+|---|---|
+| 01 · [🧠 AI-Assisted Runtime Optimization](#ai-assisted-runtime-optimization) | Chapter |
+| 02 · [🔄 Automatic Crash Recovery](#automatic-crash-recovery) | Chapter |
+| 03 · [📊 Real-Time Telemetry Monitoring](#real-time-telemetry-monitoring) | Chapter |
+| 04 · [🧬 Self-Healing Configuration System](#self-healing-configuration-system) | Chapter |
+| 05 · [Phase 1 — Foundation](#phase-1-foundation) | Chapter |
+| 06 · [Phase 2 — Adaptive Recovery](#phase-2-adaptive-recovery) | Chapter |
+| 07 · [Phase 3 — Advanced Learning](#phase-3-advanced-learning) | Chapter |
+| 08 · [Prerequisites](#prerequisites) | Chapter |
+| 09 · [Installation](#installation) | Chapter |
+| 10 · [AI-maintained project notes (secondary — 2026-11-13)](#ai-maintained-project-notes-secondary-2026-11-13) | Chapter |
+| 11 · [Engineering Audit & Handover — 2026-11-17](#engineering-audit-handover-2026-11-17) | Chapter |
+| 12 · [Confirmed findings](#confirmed-findings) | Section |
+| 13 · [Next actions](#next-actions) | Section |
+| 14 · [Examples Used](#examples-used) | Chapter |
+<!-- BOOK-NAV-END -->
+
+---
+
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
 [![Built With](https://img.shields.io/badge/built%20with-Rust%20%7C%20Python-black.svg)]()
@@ -254,8 +278,3 @@ This section supplements the maintainer-authored README above. The original text
 - Comparing frame pacing before and after a configuration change
 - Rolling back a tuning profile that causes instability
 
----
-
-## Repository navigation
-
-[Alphabetical file index](FILE_INDEX.md)
