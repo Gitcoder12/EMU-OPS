@@ -189,3 +189,31 @@ impl Cpu {
         needs_render
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::Cpu;
+
+    #[test]
+    fn timer_tick_decrements_each_active_timer_once() {
+        let mut cpu = Cpu::new();
+        cpu.delay_timer = 2;
+        cpu.sound_timer = 1;
+
+        cpu.tick();
+
+        assert_eq!(cpu.delay_timer, 1);
+        assert_eq!(cpu.sound_timer, 0);
+    }
+
+    #[test]
+    fn timer_tick_does_not_underflow_zero_timers() {
+        let mut cpu = Cpu::new();
+
+        cpu.tick();
+
+        assert_eq!(cpu.delay_timer, 0);
+        assert_eq!(cpu.sound_timer, 0);
+    }
+}
