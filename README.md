@@ -1,10 +1,10 @@
-# 🎮 EMU OPS — AI-Powered Self-Healing Emulator
+# 🎮 EMU OPS — Experimental Chip-8 Emulator Prototype
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
 [![Built With](https://img.shields.io/badge/built%20with-Rust%20%7C%20Python-black.svg)]()
 
-> **EMU OPS** is an experimental emulator platform that automatically detects crashes, instability, and performance regressions — then attempts to recover and optimize itself in real time using AI-assisted tuning.
+> **EMU OPS** is an experimental emulator prototype. The checked-in roadmap marks the Chip-8 prototype as the current completed milestone; the self-healing, telemetry, and AI-tuning capabilities below are future goals, not verified shipped behavior.
 
 Instead of forcing users to manually tweak emulator settings, EMU OPS continuously monitors runtime behavior, rolls back to stable states when failures occur, and applies adaptive performance fixes dynamically.
 
@@ -211,41 +211,14 @@ Users are responsible for legally obtaining software they run with the emulator.
 
 ---
 
-# 📜 License
+# 📜 Licens## Current implementation status — 2026-12-16
 
-Licensed under the MIT License.
+- The checked-in roadmap marks only the Chip-8 prototype as complete.
+- Save-state recovery, telemetry collection, crash detection, automatic rollback, runtime tuning, persistent profiles, and reinforcement-learning optimization remain unchecked roadmap items.
+- The title and feature descriptions above describe the long-term direction, not a verified self-healing emulator.
+- No claim of automatic crash recovery or autonomous performance optimization is made.
 
-
----
-
-## AI-maintained project notes (secondary — 2026-11-13)
-
-This section supplements the maintainer-authored README above. The original text has been restored verbatim from Git-history baseline `9d45517ea8be8917f7875c163f92d421f7f29c07`; this addendum does not replace or certify the original claims.
-
-- The current source tree, runtime data and tests are the implementation source of truth. Roadmap items, draft PRs and AI-generated descriptions are not shipped features by themselves.
-- Preserve real and maintainer-provided data. Never silently substitute generated or placeholder data. Clearly label and isolate synthetic fixtures.
-- Mark unverified sources, identifiers, metrics, benchmark results and external claims as unknown/unverified rather than guessing.
-- Verify setup, execution, tests and public claims against the exact current commit before using this repository in a job, research or academic application.
-- See [MODEL_AUDIT_ROUTER.md](MODEL_AUDIT_ROUTER.md) for independent model review instructions and the merge gate.
-
----
-
-## Engineering Audit & Handover — 2026-11-17
-
-**Review scope:** default branch `main`; static inspection of `src/main.rs`. Runtime tests were not executed.
-
-### Confirmed findings
-- If `./roms/pong.ch8` is missing, `src/main.rs` creates a 4,096-byte all-zero file and loads it as the ROM. This is a placeholder, not a playable Pong ROM.
-- Directory creation, file writing, window creation, and framebuffer update use `unwrap()`; failures at these points can terminate the process with a panic.
-- The inspected entry point runs ten CPU instructions per rendered frame. Timer correctness and cycle scheduling need verification against the CHIP-8 specification and the core implementation.
-- The README describes AI-assisted tuning, telemetry, crash recovery, and self-healing as product capabilities, but this inspected entry point demonstrates a CHIP-8 prototype, not those complete systems.
-
-### Next actions
-1. Require a real user-supplied ROM or ship a legally distributable test ROM; never silently treat zero-filled memory as Pong.
-2. Replace user-facing panic paths with contextual error handling.
-3. Verify CPU/timer scheduling and add deterministic emulator tests before describing runtime optimization as implemented.
-
-**Verification status:** static entry-point inspection only; build, emulator behavior, and tests remain unverified.
+avior, and tests remain unverified.
 
 ---
 
