@@ -259,3 +259,17 @@ This section supplements the maintainer-authored README above. The original text
 ## Repository navigation
 
 [Alphabetical file index](FILE_INDEX.md)
+
+## Engineering magazines & research journals
+
+**Engineering and practitioner magazines**
+- [IEEE Spectrum](https://spectrum.ieee.org/) — embedded systems, computing and robotics.
+- [ACM Queue](https://queue.acm.org/) — dependable systems and engineering practice.
+- [Popular Mechanics](https://www.popularmechanics.com/) — accessible hardware and engineering context.
+
+**Peer-reviewed research**
+- [ACM Transactions on Embedded Computing Systems](https://dl.acm.org/journal/tecs) — embedded architecture and systems.
+- [IEEE Transactions on Software Engineering](https://www.computer.org/csdl/journal/ts) — reliability and software verification.
+- [ACM Transactions on Computer Systems](https://dl.acm.org/journal/tocs) — operating systems and computer architecture.
+
+**Evidence rule:** distinguish simulated recovery from verified emulator correctness. Record workload, hardware, runtime configuration, crash reproduction, rollback integrity and performance regressions.
