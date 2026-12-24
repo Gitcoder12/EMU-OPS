@@ -81,8 +81,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         for _ in 0..INSTRUCTIONS_PER_FRAME {
-            cpu.fetch(&memory.ram);
-            if cpu.execute(&mut memory.ram, &mut graphics.display, &keypad) {
+            cpu.fetch(&memory.ram)?;
+            if cpu.execute(&mut memory.ram, &mut graphics.display, &keypad)? {
                 graphics.needs_render = true;
             }
         }
