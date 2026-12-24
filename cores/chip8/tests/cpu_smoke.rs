@@ -2,7 +2,7 @@ use chip8_core::{Cpu, Memory};
 
 fn run_one(cpu: &mut Cpu, memory: &mut Memory, display: &mut [[bool; 64]; 32]) {
     cpu.fetch(&memory.ram);
-    cpu.execute(memory.ram.as_mut(), display, &[false; 16]);
+    cpu.execute(&mut memory.ram, display, &[false; 16]);
 }
 
 #[test]
