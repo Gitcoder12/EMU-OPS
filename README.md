@@ -1,234 +1,124 @@
-# 🎮 EMU OPS — Experimental Chip-8 Emulator Prototype
+# EmuOps — CHIP-8 Emulator Research Prototype
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
-[![Built With](https://img.shields.io/badge/built%20with-Rust%20%7C%20Python-black.svg)]()
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Language: Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 
-> **EMU OPS** is an experimental emulator prototype. The checked-in roadmap marks the Chip-8 prototype as the current completed milestone; the self-healing, telemetry, and AI-tuning capabilities below are future goals, not verified shipped behavior.
+EmuOps is an experimental Rust emulator project exploring a longer-term idea: **observable, measurable and recoverable emulation**.
 
-Instead of forcing users to manually tweak emulator settings, EMU OPS continuously monitors runtime behavior, rolls back to stable states when failures occur, and applies adaptive performance fixes dynamically.
+The current executable target is a CHIP-8 interpreter with a small minifb desktop frontend. Research on other emulator projects informs the roadmap, but planned AI-assisted tuning and recovery capabilities are not represented as shipped features.
 
----
+## Current implementation
 
-# ✨ Features
+Implemented in the CHIP-8 prototype:
 
-## 🧠 AI-Assisted Runtime Optimization
+- CPU register, stack and opcode execution for the currently implemented instruction set.
+- 4 KiB memory with the standard font data.
+- ROM loading at address `0x200`, with empty and oversized ROM rejection.
+- A 64 × 32 monochrome display.
+- Keyboard input through minifb.
+- Delay and sound timers advanced once per emulated 60 Hz frame in the current frontend loop.
+- Unit tests for ROM loading boundaries and memory preservation.
 
-EMU OPS analyzes telemetry data and dynamically adjusts:
+**Known limitations:** this is an early CHIP-8 prototype, not a cycle-accurate emulator. Opcode coverage, CHIP-8 dialect quirks, CPU bounds safety, deterministic timing, audio output, save states, and compatibility-suite results still need systematic verification. The frontend currently runs a fixed instruction budget per frame.
 
-- JIT compiler settings
-- Thread affinity
-- CPU timing behavior
-- Resolution scaling
-- Speed hacks
-- Frame pacing
-- Cache strategies
+## Build and run
 
----
+Prerequisites: stable Rust and the platform development libraries required by [minifb](https://github.com/emoon/rust_minifb).
 
-## 🔄 Automatic Crash Recovery
-
-When instability or crashes are detected:
-
-1. Runtime state is analyzed
-2. Emulator restores the last stable save state
-3. Recovery profile is applied automatically
-4. Failed configurations are logged for learning
-
----
-
-## 📊 Real-Time Telemetry Monitoring
-
-Continuously tracks:
-
-- FPS & frame pacing
-- CPU/GPU usage
-- Memory pressure
-- Cache misses
-- Audio latency
-- Thermal/performance spikes
-
----
-
-## 🧬 Self-Healing Configuration System
-
-EMU OPS builds a knowledge base of successful fixes per game.
-
-Over time it learns:
-- Which optimizations improve stability
-- Which settings reduce stutter
-- Which configurations cause regressions
-
-Known-good profiles can be automatically reused on future launches.
-
----
-
-# 🏗️ Architecture Overview
-
-```text
-          ┌─────────────────────┐
-          │      Game ROM       │
-          └──────────┬──────────┘
-                     │
-                     ▼
-          ┌─────────────────────┐
-          │   Emulator Core     │
-          │  (Rust / C++ Core)  │
-          └──────────┬──────────┘
-                     │
-              Telemetry Stream
-                     │
-                     ▼
-          ┌─────────────────────┐
-          │     AI Agent        │
-          │  (Python + LLM)     │
-          └──────────┬──────────┘
-                     │
-          Optimization Decisions
-                     │
-                     ▼
-          ┌─────────────────────┐
-          │ Config / Recovery   │
-          │      Manager        │
-          └─────────────────────┘
-```
-
----
-
-# 🛠️ Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Emulator Core | Rust / C++ |
-| AI Agent | Python |
-| LLM Support | Llama 3 / OpenAI API |
-| Config System | JSON / YAML |
-| Telemetry Engine | Custom runtime profiler |
-| State Recovery | Rolling save-state snapshots |
-
----
-
-# 🚀 Roadmap
-
-## Phase 1 — Foundation
-- [x] Chip-8 prototype
-- [ ] Save-state system
-- [ ] Telemetry collection
-- [ ] Crash detection
-
-## Phase 2 — Adaptive Recovery
-- [ ] Runtime tuning engine
-- [ ] AI-generated optimization profiles
-- [ ] Automatic rollback logic
-- [ ] Stability scoring
-
-## Phase 3 — Advanced Learning
-- [ ] Persistent game profiles
-- [ ] Reinforcement learning experiments
-- [ ] Cross-game optimization patterns
-- [ ] Distributed telemetry dataset
-
----
-
-# 🚀 Getting Started
-
-## Prerequisites
-
-- Rust (stable)
-- Python 3.10+
-- Cargo
-- Optional: Ollama for local inference
-
----
-
-## Installation
+Build:
 
 ```bash
-# Clone repository
-git clone https://github.com/Gitcoder12/EMU-OPS.git
-cd emu-ops
-
-# Build emulator core
-cargo build --release
-
-# Install Python dependencies
-pip install -r requirements.txt
+cargo build --workspace --release
 ```
 
----
-
-# ▶️ Running EMU OPS
+Run with a legally obtained CHIP-8 ROM:
 
 ```bash
-# Start emulator
-cargo run --release
-
-# Launch AI tuning agent
-python agent/main.py
+cargo run --release -- path/to/your-rom.ch8
 ```
 
----
+A ROM path is required. EmuOps does not generate dummy ROM files or bundle copyrighted ROMs, firmware or encryption keys.
 
-# 📁 Project Structure
+Run tests:
+
+```bash
+cargo test --workspace
+```
+
+Run formatting and lint checks:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Architecture
 
 ```text
-emu-ops/
-│
-├── core/               # Emulator core
-├── ai-agent/           # AI tuning system
-├── telemetry/          # Runtime metrics
-├── configs/            # Game profiles
-├── states/             # Save-state snapshots
-├── scripts/            # Utilities
-└── docs/               # Documentation
+ROM file
+  |
+  v
+Input validation
+  |
+  v
+CHIP-8 memory <----> CPU
+  |                  |
+  +------> Display <-+
+             |
+             v
+       minifb frontend
 ```
 
----
+The core crate is under `cores/chip8`; the desktop frontend is currently in `src/main.rs`.
 
-# 🔥 Vision
+## Research
 
-Most emulators rely on manual tweaking, community fixes, and trial-and-error configuration.
+- [Emulator research directory](docs/EMULATOR_RESEARCH.md) — curated project catalogue and research workflow.
+- [Engineering takeaways](docs/ENGINEERING_TAKEAWAYS.md) — lessons translated into proposed EmuOps engineering work.
+- [Machine-readable catalogue](data/emulators.json) — structured emulator project records.
+- [Research entry point](RESEARCH.md).
 
-EMU OPS explores a different direction:
+The catalogue is a curated seed list, not an exhaustive or automatically verified directory. Project status, forks, releases and licenses must be rechecked against canonical sources before relying on them.
 
-> An emulator that actively diagnoses itself, adapts to failures, and improves performance automatically over time.
+## Roadmap
 
-The long-term goal is a fully adaptive emulation platform capable of:
-- self-optimization
-- intelligent recovery
-- automatic compatibility tuning
-- AI-assisted preservation of legacy software
+### P0 — correctness and safety
+- [x] Validate ROM size and reject empty ROMs before modifying memory.
+- [x] Require an explicit ROM path; do not create placeholder ROMs.
+- [x] Advance CHIP-8 timers at the frontend's 60 Hz frame cadence, not per opcode.
+- [ ] Make instruction fetch, stack operations and memory access bounds-safe.
+- [ ] Define CHIP-8 dialect/quirk profiles.
+- [ ] Add opcode-level tests and public-domain/homebrew test fixtures.
+- [ ] Add deterministic clock and timer tests.
 
----
+### P1 — observability and state
+- [ ] Structured execution events and bounded instruction trace.
+- [ ] Versioned save states with validation and round-trip tests.
+- [ ] Reproducible correctness and performance benchmark harness.
+- [ ] Fault-injection tests and deterministic recovery.
 
-# ⚠️ Disclaimer
+### P2 — bounded adaptive research
+- [ ] Deterministic configuration policy and baseline measurements.
+- [ ] Optional AI adviser that proposes schema-validated changes only.
+- [ ] Benchmark-gated acceptance and automatic rollback of regressions.
+- [ ] Experiment provenance and reproducibility records.
 
-EMU OPS is an experimental research project focused on emulator reliability and adaptive systems.
+AI must remain outside the instruction execution hot path. The emulator core must remain usable offline and without a model provider.
 
-It does **not** include copyrighted BIOS files or game ROMs.
+## Engineering principles
 
-Users are responsible for legally obtaining software they run with the emulator.
+1. Correctness before performance.
+2. Reproducible evidence before compatibility claims.
+3. Explicit errors instead of silent fallback behavior.
+4. Bounded, validated inputs and state.
+5. Measure optimizations against a stable baseline.
+6. Treat AI output as an untrusted proposal; deterministic policy and tests decide whether it is accepted.
+7. Attribute research and respect upstream licenses. Do not copy code without reviewing its license and preserving required notices.
 
----
+## Legal and safety note
 
-# 📜 Licens## Current implementation status — 2026-12-16
+Use homebrew, public-domain test programs or software you are legally entitled to use. EmuOps does not distribute commercial game ROMs, copyrighted firmware or encryption keys. Do not run untrusted ROMs, plugins or build scripts on systems containing sensitive data.
 
-- The checked-in roadmap marks only the Chip-8 prototype as complete.
-- Save-state recovery, telemetry collection, crash detection, automatic rollback, runtime tuning, persistent profiles, and reinforcement-learning optimization remain unchecked roadmap items.
-- The title and feature descriptions above describe the long-term direction, not a verified self-healing emulator.
-- No claim of automatic crash recovery or autonomous performance optimization is made.
+## Project status
 
-avior, and tests remain unverified.
-
----
-
-## Examples Used
-- Recovering an emulator after a game crash
-- Comparing frame pacing before and after a configuration change
-- Rolling back a tuning profile that causes instability
-
----
-
-## Repository navigation
-
-[Alphabetical file index](FILE_INDEX.md)
+**Experimental / early prototype.** The current scope is CHIP-8. This repository does not yet claim production readiness, broad console compatibility, automatic crash recovery, real-time hardware telemetry, JIT optimization or autonomous self-healing.
