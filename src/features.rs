@@ -26,6 +26,7 @@ impl Default for SaveStateConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveState {
+    #[serde(skip, default = "Instant::now")]
     pub timestamp: Instant,
     pub frame_number: u64,
     pub state_data: Vec<u8>,
@@ -65,14 +66,20 @@ impl RollingSaveStates {
         let interval_frames = (config.save_interval_secs as u64) * 60;
         Self { states: VecDeque::with_capacity(config.max_states), config, frame_counter: 0, interval_frames, last_save_frame: 0 }
     }
+    pub fn current_frame(&self) -> u64 {
+        self.frame_counter
+    }
     pub fn update_frame(&mut self, frame_number: u64) -> bool {
         self.frame_counter = frame_number;
-        if frame_number - self.last_save_frame >= self.interval_frames {
+        if frame_number.saturating_sub(self.last_save_frame) >= self.interval_frames {
             self.last_save_frame = frame_number;
             true
         } else { false }
     }
     pub fn push_state(&mut self, state: SaveState) {
+        if self.config.max_states == 0 {
+            return;
+        }
         if self.states.len() >= self.config.max_states { self.states.pop_front(); }
         self.states.push_back(state);
     }
@@ -162,10 +169,19 @@ impl CrashMemory {
     pub fn new(config: FingerprintConfig) -> Self { Self { crashes: HashMap::new(), config } }
     pub fn record_crash(&mut self, fingerprint: CrashFingerprint) -> bool {
         let now = SystemTime::now();
-        if let Some((_, count)) = self.crashes.get_mut(&fingerprint) {
+        if let Some((first_seen, count)) = self.crashes.get_mut(&fingerprint) {
+            let elapsed_secs = now
+                .duration_since(*first_seen)
+                .unwrap_or(Duration::MAX)
+                .as_secs();
+            if elapsed_secs >= self.config.memory_window_secs {
+                *first_seen = now;
+                *count = 1;
+                return false;
+            }
             *count += 1;
             log::warn!("Repeated crash: {} (#{})", fingerprint.identifier(), count);
-            if *count >= self.config.skip_recovery_threshold && now.duration_since(*self.crashes.get(&fingerprint).unwrap().0).unwrap_or(Duration::MAX).as_secs() < self.config.memory_window_secs {
+            if *count >= self.config.skip_recovery_threshold {
                 return true;
             }
         } else {
@@ -236,6 +252,7 @@ impl AnomalyDetector {
         if self.window.len() < 5 { return 0.0; }
         let times: Vec<f32> = self.window.iter().map(|s| s.frame_time_ms).collect();
         let mean = times.iter().sum::<f32>() / times.len() as f32;
+        if mean <= 0.0 { return 0.0; }
         let variance = times.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / times.len() as f32;
         let cv = variance.sqrt() / mean;
         (cv * 10.0).min(1.0)
@@ -296,6 +313,16 @@ impl SubsystemRecoveryManager {
     pub fn register(&mut self, subsystem: Subsystem) {
         self.subsystems.insert(subsystem, SubsystemState { health: SubsystemHealth::Healthy, error_count: 0 });
     }
+    pub fn record_failure(&mut self, subsystem: Subsystem) -> Result<SubsystemHealth> {
+        let state = self.subsystems.get_mut(&subsystem).ok_or_else(|| anyhow!("Not found"))?;
+        state.error_count = state.error_count.saturating_add(1);
+        state.health = if state.error_count >= self.max_attempts {
+            SubsystemHealth::Failed
+        } else {
+            SubsystemHealth::Degraded
+        };
+        Ok(state.health)
+    }
     pub fn recover(&mut self, subsystem: Subsystem) -> Result<()> {
         let state = self.subsystems.get_mut(&subsystem).ok_or_else(|| anyhow!("Not found"))?;
         if state.error_count >= self.max_attempts { return Err(anyhow!("Max attempts")); }
@@ -347,16 +374,17 @@ impl PerfBudgetMonitor {
     }
     pub fn update(&mut self, current_fps: f32) {
         self.fps = current_fps;
-        match &self.budget {
-            PerformanceBudget::FixedFPS(target) => {
-                if current_fps < *target as f32 - 5.0 {
-                    if self.settings.resolution_scale > 0.5 { self.settings.resolution_scale -= 0.1; }
-                    else if self.settings.vsync { self.settings.vsync = false; }
+        if let PerformanceBudget::FixedFPS(target) = &self.budget {
+            if current_fps <= *target as f32 - 5.0 {
+                if self.settings.resolution_scale > 0.5 {
+                    self.settings.resolution_scale = (self.settings.resolution_scale - 0.1).max(0.5);
+                } else if self.settings.vsync {
+                    self.settings.vsync = false;
                 }
             }
-            _ => {}
         }
     }
+    pub fn fps(&self) -> f32 { self.fps }
     pub fn settings(&self) -> &PerfSettings { &self.settings }
 }
 
@@ -386,9 +414,11 @@ impl HealthDashboard {
     pub fn new() -> Self { Self { telemetry: HealthTelemetry::default() } }
     pub fn update(&mut self, t: HealthTelemetry) { self.telemetry = t; }
     pub fn score(&self) -> u32 {
-        let crash = ((1.0 - self.telemetry.crash_prob) * 100.0) as u32;
+        let crash_prob = self.telemetry.crash_prob.clamp(0.0, 1.0);
+        let cache_hit = self.telemetry.cache_hit.clamp(0.0, 1.0);
+        let crash = ((1.0 - crash_prob) * 100.0) as u32;
         let var = if self.telemetry.frame_var <= 2.0 { 100 } else { ((20.0 - self.telemetry.frame_var.min(20.0)) / 18.0 * 100.0) as u32 };
-        let cache = (self.telemetry.cache_hit * 100.0) as u32;
+        let cache = (cache_hit * 100.0) as u32;
         let audio = if self.telemetry.audio_glitches >= 10 { 0 } else { ((10 - self.telemetry.audio_glitches) as f32 / 10.0 * 100.0) as u32 };
         let lag = if self.telemetry.input_lag_ms <= 10.0 { 100 } else if self.telemetry.input_lag_ms >= 50.0 { 0 } else { ((50.0 - self.telemetry.input_lag_ms) / 40.0 * 100.0) as u32 };
         (crash * 30 + var * 25 + cache * 20 + audio * 15 + lag * 10) / 100
@@ -452,8 +482,11 @@ impl DryRunEngine {
         self.replay.push_back(input);
     }
     pub fn simulate(&self, res_scale: f32) -> (f32, bool) {
+        if res_scale <= 0.0 {
+            return (0.0, false);
+        }
         let mut fps = 60.0;
-        if res_scale < 1.0 { fps *= (2.0 - res_scale); }
+        if res_scale < 1.0 { fps *= 2.0 - res_scale; }
         else if res_scale > 1.0 { fps /= res_scale; }
         let stable = fps > 45.0 && !self.replay.is_empty();
         (fps, stable)
@@ -472,9 +505,46 @@ mod tests {
     fn test_rollback() {
         let cfg = SaveStateConfig::default();
         let mut rm = RollingSaveStates::new(cfg);
-        let state = SaveState::new(100, vec![1,2,3]);
+        let state = SaveState::new(100, vec![1, 2, 3]);
         rm.push_state(state);
         assert_eq!(rm.get_stats().total_states, 1);
+    }
+
+    #[test]
+    fn test_savestate_serde_and_corruption_fallback() {
+        let mut good = SaveState::new(60, vec![10, 20, 30]);
+        good.mark_stable();
+        let json = serde_json::to_string(&good).expect("serialize SaveState");
+        let restored: SaveState = serde_json::from_str(&json).expect("deserialize SaveState");
+        assert!(restored.verify_integrity());
+        assert!(restored.is_stable);
+
+        let mut corrupted = SaveState::new(120, vec![40, 50, 60]);
+        corrupted.state_data[0] ^= 0xFF;
+        assert!(!corrupted.verify_integrity());
+
+        let mut rm = RollingSaveStates::new(SaveStateConfig::default());
+        rm.push_state(good);
+        rm.push_state(corrupted);
+        let recovered = rm.try_recovery().expect("fallback to earlier valid state");
+        assert_eq!(recovered.frame_number, 60);
+    }
+
+    #[test]
+    fn test_rolling_savestates_rollback_frame_and_zero_capacity() {
+        let mut rm = RollingSaveStates::new(SaveStateConfig {
+            save_interval_secs: 1,
+            max_states: 0,
+            compression_enabled: false,
+        });
+        assert!(rm.update_frame(60));
+        assert_eq!(rm.current_frame(), 60);
+        // Rolling back to an earlier frame must not underflow
+        assert!(!rm.update_frame(30));
+        assert_eq!(rm.current_frame(), 30);
+
+        rm.push_state(SaveState::new(60, vec![1]));
+        assert_eq!(rm.get_stats().total_states, 0);
     }
 
     #[test]
@@ -488,6 +558,18 @@ mod tests {
     }
 
     #[test]
+    fn test_crash_memory_resets_after_window_expires() {
+        let cfg = FingerprintConfig {
+            memory_window_secs: 0,
+            skip_recovery_threshold: 2,
+        };
+        let mut cm = CrashMemory::new(cfg);
+        let fp = CrashFingerprint::new(&[0x2000], &[0x90], &[1], 0x5000);
+        assert!(!cm.record_crash(fp.clone()));
+        assert!(!cm.record_crash(fp));
+    }
+
+    #[test]
     fn test_anomaly() {
         let mut ad = AnomalyDetector::new();
         for _ in 0..30 { ad.add_sample(TelemetrySample::default()); }
@@ -495,24 +577,61 @@ mod tests {
     }
 
     #[test]
+    fn test_anomaly_zero_frame_time_does_not_produce_nan() {
+        let mut ad = AnomalyDetector::new();
+        for _ in 0..10 {
+            ad.add_sample(TelemetrySample {
+                frame_time_ms: 0.0,
+                ..TelemetrySample::default()
+            });
+        }
+        assert!(!ad.predict_crash().is_nan());
+        assert_eq!(ad.predict_crash(), 0.0);
+    }
+
+    #[test]
     fn test_subsystem() {
         let mut sm = SubsystemRecoveryManager::new();
         sm.register(Subsystem::CpuCore);
         assert_eq!(sm.health(Subsystem::CpuCore), Some(SubsystemHealth::Healthy));
+
+        assert_eq!(
+            sm.record_failure(Subsystem::CpuCore).unwrap(),
+            SubsystemHealth::Degraded
+        );
+        sm.recover(Subsystem::CpuCore).unwrap();
+        assert_eq!(sm.health(Subsystem::CpuCore), Some(SubsystemHealth::Healthy));
+
+        for _ in 0..3 {
+            sm.record_failure(Subsystem::CpuCore).unwrap();
+        }
+        assert_eq!(sm.health(Subsystem::CpuCore), Some(SubsystemHealth::Failed));
+        assert!(sm.recover(Subsystem::CpuCore).is_err());
     }
 
     #[test]
     fn test_perf_budget() {
         let mut pb = PerfBudgetMonitor::new(PerformanceBudget::FixedFPS(60));
         pb.update(55.0);
+        assert_eq!(pb.fps(), 55.0);
         assert!(pb.settings().resolution_scale < 1.0);
     }
 
     #[test]
     fn test_health() {
-        let mut hd = HealthDashboard::new();
+        let hd = HealthDashboard::new();
         let score = hd.score();
         assert!(score <= 100);
+
+        let mut extreme = HealthDashboard::new();
+        extreme.update(HealthTelemetry {
+            crash_prob: -1.0,
+            frame_var: 0.0,
+            cache_hit: 2.0,
+            audio_glitches: 0,
+            input_lag_ms: 0.0,
+        });
+        assert!(extreme.score() <= 100);
     }
 
     #[test]
@@ -530,5 +649,7 @@ mod tests {
         let (fps, stable) = de.simulate(1.0);
         assert!(fps > 0.0);
         assert!(stable);
+        assert_eq!(de.simulate(0.0), (0.0, false));
+        assert_eq!(de.simulate(-0.5), (0.0, false));
     }
 }
