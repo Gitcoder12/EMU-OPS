@@ -1,34 +1,29 @@
-use minifb::{Window, WindowOptions, Key};
+use minifb::{Key, Window, WindowOptions};
 use std::fs;
-use std::time::{Instant, Duration};
-use chip8_core::{Cpu, Memory, Graphics};
+use std::time::{Duration, Instant};
+use chip8_core::{Cpu, Graphics, Memory};
 
-fn main() {
-    let rom_path = "./roms/";
-    let rom_file = format!("{}pong.ch8", rom_path);
-    
-    let rom_data = match fs::read(&rom_file) {
-        Ok(data) => data,
-        Err(_) => {
-            println!("No ROM found. Creating dummy roms/pong.ch8 – please add a real Chip-8 ROM");
-            fs::create_dir_all(rom_path).unwrap();
-            fs::write(&rom_file, &[0; 4096]).unwrap();
-            vec![0; 4096]
-        }
-    };
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rom_file = "./roms/pong.ch8";
+    let rom_data = fs::read(rom_file).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("Unable to read CHIP-8 ROM at {rom_file}: {error}"),
+        )
+    })?;
 
     let mut cpu = Cpu::new();
     let mut memory = Memory::new();
     let mut graphics = Graphics::new();
-    memory.load_rom(&rom_data);
+    memory.load_rom(&rom_data)?;
 
     let mut window = Window::new(
         "EMU-OPS – Chip-8",
         640,
         320,
         WindowOptions::default(),
-    ).unwrap();
-    window.limit_update_rate(Some(Duration::from_micros(16666)));
+    )?;
+    window.limit_update_rate(Some(Duration::from_micros(16_666)));
 
     let frame_duration = Duration::from_nanos(1_000_000_000 / 60);
     let mut last_frame = Instant::now();
@@ -37,8 +32,6 @@ fn main() {
     let mut keypad = [false; 16];
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        // Update keypad state from keyboard
-        // Map PC keyboard to Chip-8 keys (typical layout)
         let key_map = [
             (Key::X, 0x0), (Key::Key1, 0x1), (Key::Key2, 0x2), (Key::Key3, 0x3),
             (Key::Q, 0x4), (Key::W, 0x5), (Key::E, 0x6), (Key::A, 0x7),
@@ -49,14 +42,14 @@ fn main() {
             keypad[*chip_key] = window.is_key_down(*key);
         }
 
-        // Emulate 10 instructions per frame
+        // Execute the configured instruction budget; timers run independently at 60 Hz.
         for _ in 0..10 {
             cpu.fetch(&memory.ram);
             if cpu.execute(&mut memory.ram, &mut graphics.display, &keypad) {
                 graphics.needs_render = true;
             }
-            cpu.tick();
         }
+        cpu.tick();
 
         if graphics.needs_render {
             let mut buffer = vec![0; 640 * 320];
@@ -71,7 +64,7 @@ fn main() {
                     }
                 }
             }
-            window.update_with_buffer(&buffer, 640, 320).unwrap();
+            window.update_with_buffer(&buffer, 640, 320)?;
             graphics.needs_render = false;
         }
 
@@ -81,4 +74,6 @@ fn main() {
         }
         last_frame = Instant::now();
     }
+
+    Ok(())
 }
