@@ -1,4 +1,5 @@
-use chip8_core::{Cpu, Graphics, Memory};
+use chip8_core::{Cpu, Graphics, Memory, BUILTIN_DEMO_ROM, MAX_ROM_SIZE, PROGRAM_START};
+use std::io::ErrorKind;
 
 fn run_opcode(
     cpu: &mut Cpu,
@@ -19,7 +20,7 @@ fn fontset_is_loaded_at_memory_start() {
     let memory = Memory::default();
     assert_eq!(&memory.ram[0..5], &[0xF0, 0x90, 0x90, 0x90, 0xF0]);
     assert_eq!(&memory.ram[75..80], &[0xF0, 0x80, 0xF0, 0x80, 0x80]);
-    assert_eq!(memory.ram[0x200], 0);
+    assert_eq!(memory.ram[PROGRAM_START], 0);
 }
 
 #[test]
@@ -43,11 +44,19 @@ fn cpu_default_and_serde_roundtrip() {
 }
 
 #[test]
-fn load_rom_places_bytes_at_program_start() {
+fn load_rom_places_bytes_at_program_start_and_validates_bounds() {
     let mut memory = Memory::new();
     let rom = [0x60, 0x2A, 0x61, 0x10];
-    memory.load_rom(&rom);
+    memory.load_rom(&rom).unwrap();
+    assert_eq!(&memory.ram[0x200..0x204], &rom);
 
+    let empty_err = memory.load_rom(&[]).unwrap_err();
+    assert_eq!(empty_err.kind(), ErrorKind::InvalidInput);
+    assert_eq!(&memory.ram[0x200..0x204], &rom);
+
+    let oversized = vec![0xFF; MAX_ROM_SIZE + 1];
+    let size_err = memory.load_rom(&oversized).unwrap_err();
+    assert_eq!(size_err.kind(), ErrorKind::InvalidInput);
     assert_eq!(&memory.ram[0x200..0x204], &rom);
 }
 
@@ -123,6 +132,47 @@ fn alu_and_immediate_opcodes() {
 }
 
 #[test]
+fn vf_as_destination_register_sets_flag_last_across_alu_opcodes() {
+    let mut cpu = Cpu::new();
+    let mut memory = Memory::new();
+    let mut graphics = Graphics::new();
+    let keypad = [false; 16];
+
+    // 8F04: VF = VF + V0 (overflow -> VF = 1)
+    cpu.v[0xF] = 250;
+    cpu.v[0] = 20;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F04);
+    assert_eq!(cpu.v[0xF], 1);
+
+    // 8F05: VF = VF - V0 (no borrow -> VF = 1; borrow -> VF = 0)
+    cpu.v[0xF] = 10;
+    cpu.v[0] = 10;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F05);
+    assert_eq!(cpu.v[0xF], 1);
+
+    cpu.v[0xF] = 1;
+    cpu.v[0] = 2;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F05);
+    assert_eq!(cpu.v[0xF], 0);
+
+    // 8F06: SHR VF (LSB = 1 must survive in VF)
+    cpu.v[0xF] = 0b0000_0101;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F06);
+    assert_eq!(cpu.v[0xF], 1);
+
+    // 8F07: VF = V0 - VF (no borrow -> VF = 1)
+    cpu.v[0] = 12;
+    cpu.v[0xF] = 4;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F07);
+    assert_eq!(cpu.v[0xF], 1);
+
+    // 8F0E: SHL VF (MSB = 1 must survive in VF)
+    cpu.v[0xF] = 0b1000_0001;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x8F0E);
+    assert_eq!(cpu.v[0xF], 1);
+}
+
+#[test]
 fn flow_control_subroutines_and_skips() {
     let mut cpu = Cpu::new();
     let mut memory = Memory::new();
@@ -167,6 +217,50 @@ fn flow_control_subroutines_and_skips() {
     cpu.v[0] = 0x04;
     run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xB210);
     assert_eq!(cpu.pc, 0x214);
+}
+
+#[test]
+fn stack_overflow_underflow_and_oob_accesses_never_panic() {
+    let mut cpu = Cpu::new();
+    let mut memory = Memory::new();
+    let mut graphics = Graphics::new();
+    let mut keypad = [false; 16];
+
+    // RET on empty stack must not underflow
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x00EE);
+    assert_eq!(cpu.sp, 0);
+
+    // 20 nested CALLs must saturate cleanly at stack capacity (16) without panicking
+    for _ in 0..20 {
+        cpu.pc = 0x200;
+        run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0x2300);
+    }
+    assert_eq!(cpu.sp as usize, cpu.stack.len());
+
+    // Keypad check with Vx >= 16 masks to low nibble (0x25 & 0x0F == 5)
+    cpu.v[0] = 0x25;
+    keypad[5] = true;
+    cpu.pc = 0x200;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xE09E);
+    assert_eq!(cpu.pc, 0x204);
+
+    // OOB index register I for Dxyn, Fx33, Fx55, Fx65 must never panic
+    cpu.i = 4094;
+    cpu.v[0] = 123;
+    cpu.pc = 0x200;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xD01F);
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xF033);
+    assert_eq!(memory.ram[4094], 1);
+    assert_eq!(memory.ram[4095], 2);
+
+    cpu.i = 4092;
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xFF55);
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xFF65);
+
+    // OOB PC fetch halts safely without panicking
+    cpu.pc = 4095;
+    cpu.fetch(&memory.ram);
+    assert_eq!(cpu.opcode, 0x0000);
 }
 
 #[test]
@@ -260,7 +354,7 @@ fn synthetic_program_draws_font_digit_handles_collision_and_clears() {
     let program: [u8; 14] = [
         0x60, 0x00, 0x61, 0x02, 0x62, 0x03, 0xF0, 0x29, 0xD1, 0x25, 0xD1, 0x25, 0x00, 0xE0,
     ];
-    memory.load_rom(&program);
+    memory.load_rom(&program).unwrap();
 
     // Step through setup + first draw (5 instructions)
     let mut rendered = false;
@@ -300,4 +394,121 @@ fn synthetic_program_draws_font_digit_handles_collision_and_clears() {
         .display
         .iter()
         .all(|row| row.iter().all(|&p| !p)));
+}
+
+#[test]
+fn draw_wraps_initial_coordinates_and_clips_at_screen_edges() {
+    let mut cpu = Cpu::new();
+    let mut memory = Memory::new();
+    let mut graphics = Graphics::new();
+    let keypad = [false; 16];
+
+    // Place a solid 8x2 sprite at 0x300
+    memory.ram[0x300] = 0xFF;
+    memory.ram[0x301] = 0xFF;
+    cpu.i = 0x300;
+    // Initial coords (62 + 64 = 126 -> wraps to 62, 31 + 32 = 63 -> wraps to 31)
+    cpu.v[0] = 126;
+    cpu.v[1] = 63;
+
+    run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xD012);
+
+    // Pixels at (62, 31) and (63, 31) are lit; pixels past right/bottom edges clip instead of wrapping
+    assert!(graphics.display[31][62]);
+    assert!(graphics.display[31][63]);
+    assert!(!graphics.display[31][0]);
+    assert!(!graphics.display[0][62]);
+}
+
+#[test]
+fn cxkk_produces_varied_masked_random_bytes() {
+    let mut cpu = Cpu::with_seed(0xCAFE_BABE_1234_5678);
+    let mut memory = Memory::new();
+    let mut graphics = Graphics::new();
+    let keypad = [false; 16];
+
+    let mut outputs = Vec::new();
+    for _ in 0..32 {
+        cpu.pc = 0x200;
+        run_opcode(&mut cpu, &mut memory, &mut graphics, &keypad, 0xC00F);
+        assert!(cpu.v[0] <= 0x0F);
+        outputs.push(cpu.v[0]);
+    }
+    assert!(outputs.iter().any(|&v| v != outputs[0]));
+}
+
+#[test]
+fn builtin_demo_rom_runs_smoothly_for_600_frames_with_input_and_bounces() {
+    let mut cpu = Cpu::new();
+    let mut memory = Memory::new();
+    let mut graphics = Graphics::new();
+    let mut keypad = [false; 16];
+
+    memory.load_rom(BUILTIN_DEMO_ROM).unwrap();
+
+    let mut render_frames = 0usize;
+    let mut saw_dx_negative = false;
+    let mut saw_dy_negative = false;
+    let mut max_lit_pixels = 0usize;
+    let mut paddle_moved_left = false;
+    let mut paddle_moved_right = false;
+
+    // Simulate 10 seconds of 60 FPS gameplay at 10 instructions/frame (600 Hz CPU, 60 Hz timers)
+    for frame in 0..600 {
+        // Exercise interactive paddle input: left (key 7) on frames 60..90, right (key 9) on frames 120..180
+        keypad[0x7] = (60..90).contains(&frame);
+        keypad[0x9] = (120..180).contains(&frame);
+
+        let mut frame_rendered = false;
+        for _ in 0..10 {
+            cpu.fetch(&memory.ram);
+            if cpu.execute(&mut memory.ram, &mut graphics.display, &keypad) {
+                frame_rendered = true;
+            }
+        }
+        cpu.tick();
+
+        if frame_rendered {
+            render_frames += 1;
+        }
+        if cpu.v[2] == 0xFF {
+            saw_dx_negative = true;
+        }
+        if cpu.v[3] == 0xFF {
+            saw_dy_negative = true;
+        }
+        if cpu.v[4] < 28 {
+            paddle_moved_left = true;
+        }
+        if cpu.v[4] > 28 {
+            paddle_moved_right = true;
+        }
+
+        // Ball & paddle coordinates always remain cleanly inside bounds
+        assert!(cpu.v[0] <= 61, "ball X out of bounds: {}", cpu.v[0]);
+        assert!(cpu.v[1] <= 28, "ball Y out of bounds: {}", cpu.v[1]);
+        assert!(cpu.v[4] <= 56, "paddle X out of bounds: {}", cpu.v[4]);
+        assert!(
+            (0x200..=0x268).contains(&cpu.pc),
+            "unexpected PC: 0x{:03X}",
+            cpu.pc
+        );
+
+        let lit: usize = graphics
+            .display
+            .iter()
+            .flat_map(|row| row.iter())
+            .filter(|&&p| p)
+            .count();
+        max_lit_pixels = max_lit_pixels.max(lit);
+        // 3x3 diamond (5 px) + 8x1 paddle (8 px) => never more than 13 lit pixels (zero trails!)
+        assert!(lit <= 13, "stale pixel trail detected: {lit} pixels lit");
+    }
+
+    assert!(render_frames >= 100, "expected smooth animation frames, got {render_frames}");
+    assert!(saw_dx_negative, "expected ball to bounce off right wall");
+    assert!(saw_dy_negative, "expected ball to bounce off bottom wall");
+    assert!(paddle_moved_left, "expected key 0x7 to move paddle left");
+    assert!(paddle_moved_right, "expected key 0x9 to move paddle right");
+    assert!(max_lit_pixels >= 12, "expected both ball and paddle to render");
 }

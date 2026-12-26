@@ -1,84 +1,441 @@
-use minifb::{Window, WindowOptions, Key};
+use chip8_core::{Cpu, Graphics, Memory, BUILTIN_DEMO_ROM};
+use emu_ops::features::{
+    HealthDashboard, HealthTelemetry, PerfBudgetMonitor, PerformanceBudget,
+};
+use minifb::{Key, Window, WindowOptions};
+use std::env;
 use std::fs;
-use std::time::{Instant, Duration};
-use chip8_core::{Cpu, Memory, Graphics};
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-fn main() {
-    let rom_path = "./roms/";
-    let rom_file = format!("{}pong.ch8", rom_path);
-    
-    let rom_data = match fs::read(&rom_file) {
-        Ok(data) => data,
-        Err(_) => {
-            println!("No ROM found. Creating dummy roms/pong.ch8 – please add a real Chip-8 ROM");
-            fs::create_dir_all(rom_path).unwrap();
-            fs::write(&rom_file, &[0; 4096]).unwrap();
-            vec![0; 4096]
+const DISPLAY_WIDTH: usize = 64;
+const DISPLAY_HEIGHT: usize = 32;
+const SCALE: usize = 10;
+const WINDOW_WIDTH: usize = DISPLAY_WIDTH * SCALE;
+const WINDOW_HEIGHT: usize = DISPLAY_HEIGHT * SCALE;
+const TARGET_FPS: u32 = 60;
+const DEFAULT_CYCLES_PER_FRAME: usize = 10;
+const DEFAULT_ROM_PATH: &str = "./roms/pong.ch8";
+
+const PIXEL_ON_COLOR: u32 = 0x00F4_F4F6;
+const PIXEL_OFF_COLOR: u32 = 0x0010_131A;
+
+const KEY_MAP: [(Key, usize); 16] = [
+    (Key::X, 0x0),
+    (Key::Key1, 0x1),
+    (Key::Key2, 0x2),
+    (Key::Key3, 0x3),
+    (Key::Q, 0x4),
+    (Key::W, 0x5),
+    (Key::E, 0x6),
+    (Key::A, 0x7),
+    (Key::S, 0x8),
+    (Key::D, 0x9),
+    (Key::Z, 0xA),
+    (Key::C, 0xB),
+    (Key::Key4, 0xC),
+    (Key::R, 0xD),
+    (Key::F, 0xE),
+    (Key::V, 0xF),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+struct CliConfig {
+    rom_path: Option<PathBuf>,
+    use_demo: bool,
+    cycles_per_frame: usize,
+    headless_frames: Option<u64>,
+    show_help: bool,
+}
+
+impl Default for CliConfig {
+    fn default() -> Self {
+        Self {
+            rom_path: None,
+            use_demo: false,
+            cycles_per_frame: DEFAULT_CYCLES_PER_FRAME,
+            headless_frames: None,
+            show_help: false,
         }
+    }
+}
+
+fn parse_args<I, S>(args: I) -> Result<CliConfig, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut cfg = CliConfig::default();
+    let mut iter = args.into_iter();
+
+    while let Some(arg) = iter.next() {
+        let arg = arg.as_ref();
+        match arg {
+            "-h" | "--help" => {
+                cfg.show_help = true;
+                return Ok(cfg);
+            }
+            "--demo" => {
+                cfg.use_demo = true;
+            }
+            "--cycles-per-frame" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --cycles-per-frame".to_string())?;
+                let parsed: usize = raw
+                    .as_ref()
+                    .parse()
+                    .map_err(|_| format!("Invalid --cycles-per-frame value: {}", raw.as_ref()))?;
+                if parsed == 0 {
+                    return Err("--cycles-per-frame must be at least 1".to_string());
+                }
+                cfg.cycles_per_frame = parsed;
+            }
+            "--headless-frames" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --headless-frames".to_string())?;
+                let parsed: u64 = raw
+                    .as_ref()
+                    .parse()
+                    .map_err(|_| format!("Invalid --headless-frames value: {}", raw.as_ref()))?;
+                if parsed == 0 {
+                    return Err("--headless-frames must be at least 1".to_string());
+                }
+                cfg.headless_frames = Some(parsed);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown option: {other}. Use --help for usage."));
+            }
+            path => {
+                if cfg.rom_path.is_some() {
+                    return Err(format!("Unexpected extra argument: {path}"));
+                }
+                cfg.rom_path = Some(PathBuf::from(path));
+            }
+        }
+    }
+
+    Ok(cfg)
+}
+
+fn print_usage() {
+    println!(
+        "\
+EMU-OPS – CHIP-8 Emulator
+
+USAGE:
+    emu-ops [OPTIONS] [ROM_PATH]
+
+OPTIONS:
+    --demo                    Run the built-in playable CHIP-8 demo ROM
+    --cycles-per-frame <N>    CPU instructions per 60 Hz frame (default: {DEFAULT_CYCLES_PER_FRAME})
+    --headless-frames <N>     Run N frames without a window and print telemetry summary
+    -h, --help                Show this help message
+
+CONTROLS:
+    CHIP-8 Keypad:  1 2 3 4 / Q W E R / A S D F / Z X C V
+    Built-in Demo:  A = Paddle Left, D = Paddle Right, Esc = Quit
+"
+    );
+}
+
+fn load_rom_source(cfg: &CliConfig) -> Result<(String, Vec<u8>), io::Error> {
+    if cfg.use_demo {
+        return Ok(("Built-in Demo".to_string(), BUILTIN_DEMO_ROM.to_vec()));
+    }
+
+    if let Some(ref path) = cfg.rom_path {
+        let data = fs::read(path).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("Unable to read CHIP-8 ROM at {}: {err}", path.display()),
+            )
+        })?;
+        let label = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("ROM")
+            .to_string();
+        return Ok((label, data));
+    }
+
+    match fs::read(DEFAULT_ROM_PATH) {
+        Ok(data) => Ok(("pong.ch8".to_string(), data)),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            println!(
+                "No ROM found at {DEFAULT_ROM_PATH}. Running built-in playable demo ROM.\n\
+                 Tip: pass a ROM path (`emu-ops path/to/game.ch8`) or run `emu-ops --help`."
+            );
+            Ok(("Built-in Demo".to_string(), BUILTIN_DEMO_ROM.to_vec()))
+        }
+        Err(err) => Err(io::Error::new(
+            err.kind(),
+            format!("Unable to read CHIP-8 ROM at {DEFAULT_ROM_PATH}: {err}"),
+        )),
+    }
+}
+
+/// Execute `cycles_per_frame` CPU instructions followed by a single 60 Hz timer tick.
+fn step_frame(
+    cpu: &mut Cpu,
+    memory: &mut Memory,
+    graphics: &mut Graphics,
+    keypad: &[bool; 16],
+    cycles_per_frame: usize,
+) {
+    for _ in 0..cycles_per_frame {
+        cpu.fetch(&memory.ram);
+        if cpu.execute(&mut memory.ram, &mut graphics.display, keypad) {
+            graphics.needs_render = true;
+        }
+    }
+    cpu.tick();
+}
+
+/// Scale the 64x32 monochrome CHIP-8 display into the pre-allocated 640x320 RGB buffer.
+fn render_framebuffer(display: &[[bool; DISPLAY_WIDTH]; DISPLAY_HEIGHT], buffer: &mut [u32]) {
+    for (y, row) in display.iter().enumerate() {
+        for (x, &lit) in row.iter().enumerate() {
+            let color = if lit { PIXEL_ON_COLOR } else { PIXEL_OFF_COLOR };
+            let base_y = y * SCALE;
+            let base_x = x * SCALE;
+            for sy in 0..SCALE {
+                let row_offset = (base_y + sy) * WINDOW_WIDTH + base_x;
+                buffer[row_offset..row_offset + SCALE].fill(color);
+            }
+        }
+    }
+}
+
+fn count_lit_pixels(display: &[[bool; DISPLAY_WIDTH]; DISPLAY_HEIGHT]) -> usize {
+    display
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter(|&&lit| lit)
+        .count()
+}
+
+fn update_telemetry(
+    perf_monitor: &mut PerfBudgetMonitor,
+    health: &mut HealthDashboard,
+    frame_time_ms: f32,
+    compute_ms: f32,
+    target_ms: f32,
+) {
+    let measured_fps = if frame_time_ms > 0.0 {
+        (1000.0 / frame_time_ms).min(TARGET_FPS as f32 * 2.0)
+    } else {
+        TARGET_FPS as f32
     };
+    perf_monitor.update(measured_fps);
+    let frame_var = (frame_time_ms - target_ms).abs();
+    health.update(HealthTelemetry {
+        crash_prob: 0.0,
+        frame_var,
+        cache_hit: 1.0,
+        audio_glitches: 0,
+        input_lag_ms: compute_ms,
+    });
+}
+
+fn run_headless(
+    rom_label: &str,
+    frames: u64,
+    cycles_per_frame: usize,
+    cpu: &mut Cpu,
+    memory: &mut Memory,
+    graphics: &mut Graphics,
+) {
+    let keypad = [false; 16];
+    let mut perf_monitor = PerfBudgetMonitor::new(PerformanceBudget::FixedFPS(TARGET_FPS));
+    let mut health = HealthDashboard::new();
+    let target_ms = 1000.0 / TARGET_FPS as f32;
+    let start = Instant::now();
+
+    for _ in 0..frames {
+        let frame_start = Instant::now();
+        step_frame(cpu, memory, graphics, &keypad, cycles_per_frame);
+        let compute_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        let paced_ms = compute_ms.max(target_ms);
+        update_telemetry(&mut perf_monitor, &mut health, paced_ms, compute_ms, target_ms);
+    }
+
+    let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let lit_pixels = count_lit_pixels(&graphics.display);
+    println!(
+        "EMU-OPS headless run complete: rom=\"{rom_label}\" frames={frames} \
+         cycles_per_frame={cycles_per_frame} pc=0x{:03X} lit_pixels={lit_pixels} \
+         health={}/100 elapsed={total_ms:.2}ms",
+        cpu.pc,
+        health.score()
+    );
+}
+
+fn run_windowed(
+    rom_label: &str,
+    cycles_per_frame: usize,
+    cpu: &mut Cpu,
+    memory: &mut Memory,
+    graphics: &mut Graphics,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Seed PRNG from wall clock for varied interactive gameplay.
+    if let Ok(since_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        cpu.seed_rng(since_epoch.as_nanos() as u64);
+    }
+
+    let base_title = format!("EMU-OPS – {rom_label}");
+    let mut window = Window::new(
+        &base_title,
+        WINDOW_WIDTH,
+        WINDOW_HEIGHT,
+        WindowOptions::default(),
+    )?;
+    // Handle 60 Hz pacing explicitly with a monotonic deadline so we never double-sleep.
+    window.limit_update_rate(None);
+
+    let frame_duration = Duration::from_nanos(1_000_000_000 / u64::from(TARGET_FPS));
+    let target_ms = 1000.0 / TARGET_FPS as f32;
+    let mut next_frame = Instant::now() + frame_duration;
+    let mut last_tick = Instant::now();
+
+    let mut buffer = vec![PIXEL_OFF_COLOR; WINDOW_WIDTH * WINDOW_HEIGHT];
+    let mut keypad = [false; 16];
+    let mut perf_monitor = PerfBudgetMonitor::new(PerformanceBudget::FixedFPS(TARGET_FPS));
+    let mut health = HealthDashboard::new();
+    let mut frame_count: u64 = 0;
+
+    while window.is_open() && !window.is_key_down(Key::Escape) {
+        let work_start = Instant::now();
+        for &(key, chip_key) in &KEY_MAP {
+            keypad[chip_key] = window.is_key_down(key);
+        }
+
+        step_frame(cpu, memory, graphics, &keypad, cycles_per_frame);
+
+        if graphics.needs_render {
+            render_framebuffer(&graphics.display, &mut buffer);
+            window.update_with_buffer(&buffer, WINDOW_WIDTH, WINDOW_HEIGHT)?;
+            graphics.needs_render = false;
+        } else {
+            // Always pump window & keyboard events even when no sprite changed.
+            window.update();
+        }
+        let compute_ms = work_start.elapsed().as_secs_f32() * 1000.0;
+
+        let now = Instant::now();
+        if next_frame > now {
+            std::thread::sleep(next_frame - now);
+            next_frame += frame_duration;
+        } else {
+            // Reset deadline after stalls to avoid burst catch-up jitter.
+            next_frame = Instant::now() + frame_duration;
+        }
+
+        let frame_now = Instant::now();
+        let actual_ms = frame_now.duration_since(last_tick).as_secs_f32() * 1000.0;
+        last_tick = frame_now;
+        update_telemetry(&mut perf_monitor, &mut health, actual_ms, compute_ms, target_ms);
+
+        frame_count += 1;
+        if frame_count.is_multiple_of(30) {
+            window.set_title(&format!(
+                "{base_title} | {:.1} FPS | Health {}/100",
+                perf_monitor.fps(),
+                health.score()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = parse_args(env::args().skip(1)).map_err(|msg| {
+        io::Error::new(ErrorKind::InvalidInput, msg)
+    })?;
+
+    if cfg.show_help {
+        print_usage();
+        return Ok(());
+    }
+
+    let (rom_label, rom_data) = load_rom_source(&cfg)?;
 
     let mut cpu = Cpu::new();
     let mut memory = Memory::new();
     let mut graphics = Graphics::new();
-    memory.load_rom(&rom_data);
+    memory.load_rom(&rom_data)?;
 
-    let mut window = Window::new(
-        "EMU-OPS – Chip-8",
-        640,
-        320,
-        WindowOptions::default(),
-    ).unwrap();
-    window.limit_update_rate(Some(Duration::from_micros(16666)));
+    if let Some(frames) = cfg.headless_frames {
+        run_headless(
+            &rom_label,
+            frames,
+            cfg.cycles_per_frame,
+            &mut cpu,
+            &mut memory,
+            &mut graphics,
+        );
+        return Ok(());
+    }
 
-    let frame_duration = Duration::from_nanos(1_000_000_000 / 60);
-    let mut last_frame = Instant::now();
+    run_windowed(
+        &rom_label,
+        cfg.cycles_per_frame,
+        &mut cpu,
+        &mut memory,
+        &mut graphics,
+    )
+}
 
-    // Keypad mapping (Chip-8 hex keys 0x0..0xF)
-    let mut keypad = [false; 16];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    while window.is_open() && !window.is_key_down(Key::Escape) {
-        // Update keypad state from keyboard
-        // Map PC keyboard to Chip-8 keys (typical layout)
-        let key_map = [
-            (Key::X, 0x0), (Key::Key1, 0x1), (Key::Key2, 0x2), (Key::Key3, 0x3),
-            (Key::Q, 0x4), (Key::W, 0x5), (Key::E, 0x6), (Key::A, 0x7),
-            (Key::S, 0x8), (Key::D, 0x9), (Key::Z, 0xA), (Key::C, 0xB),
-            (Key::Key4, 0xC), (Key::R, 0xD), (Key::F, 0xE), (Key::V, 0xF),
-        ];
-        for (key, chip_key) in key_map.iter() {
-            keypad[*chip_key] = window.is_key_down(*key);
-        }
+    #[test]
+    fn parse_args_defaults_and_options() {
+        let default_cfg = parse_args::<[&str; 0], &str>([]).unwrap();
+        assert_eq!(default_cfg, CliConfig::default());
 
-        // Emulate 10 instructions per frame
-        for _ in 0..10 {
-            cpu.fetch(&memory.ram);
-            if cpu.execute(&mut memory.ram, &mut graphics.display, &keypad) {
-                graphics.needs_render = true;
-            }
-            cpu.tick();
-        }
+        let demo_cfg = parse_args([
+            "--demo",
+            "--cycles-per-frame",
+            "12",
+            "--headless-frames",
+            "60",
+        ])
+        .unwrap();
+        assert!(demo_cfg.use_demo);
+        assert_eq!(demo_cfg.cycles_per_frame, 12);
+        assert_eq!(demo_cfg.headless_frames, Some(60));
+        assert_eq!(demo_cfg.rom_path, None);
 
-        if graphics.needs_render {
-            let mut buffer = vec![0; 640 * 320];
-            for y in 0..32 {
-                for x in 0..64 {
-                    let color = if graphics.display[y][x] { 0xFFFFFF } else { 0x000000 };
-                    for sy in 0..10 {
-                        for sx in 0..10 {
-                            let idx = ((y * 10 + sy) * 640) + (x * 10 + sx);
-                            buffer[idx] = color;
-                        }
-                    }
-                }
-            }
-            window.update_with_buffer(&buffer, 640, 320).unwrap();
-            graphics.needs_render = false;
-        }
+        let rom_cfg = parse_args(["roms/tetris.ch8"]).unwrap();
+        assert_eq!(rom_cfg.rom_path, Some(PathBuf::from("roms/tetris.ch8")));
+        assert!(!rom_cfg.use_demo);
+    }
 
-        let now = Instant::now();
-        if now.duration_since(last_frame) < frame_duration {
-            std::thread::sleep(frame_duration - now.duration_since(last_frame));
-        }
-        last_frame = Instant::now();
+    #[test]
+    fn parse_args_rejects_invalid_flags_and_zero_values() {
+        assert!(parse_args(["--cycles-per-frame", "0"]).is_err());
+        assert!(parse_args(["--headless-frames", "0"]).is_err());
+        assert!(parse_args(["--unknown-flag"]).is_err());
+        assert!(parse_args(["a.ch8", "b.ch8"]).is_err());
+    }
+
+    #[test]
+    fn render_framebuffer_scales_pixels_cleanly() {
+        let mut display = [[false; DISPLAY_WIDTH]; DISPLAY_HEIGHT];
+        display[0][0] = true;
+        display[1][2] = true;
+        let mut buffer = vec![0u32; WINDOW_WIDTH * WINDOW_HEIGHT];
+
+        render_framebuffer(&display, &mut buffer);
+
+        assert_eq!(buffer[0], PIXEL_ON_COLOR);
+        assert_eq!(buffer[9 * WINDOW_WIDTH + 9], PIXEL_ON_COLOR);
+        assert_eq!(buffer[10], PIXEL_OFF_COLOR);
+        assert_eq!(buffer[10 * WINDOW_WIDTH + 20], PIXEL_ON_COLOR);
     }
 }
