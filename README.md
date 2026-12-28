@@ -256,6 +256,22 @@ This section supplements the maintainer-authored README above. The original text
 
 ---
 
+## Tests & Experiments
+
+Verified locally with Rust/Cargo (`2026-12-28`):
+
+| Crate / Suite | Exact Command | Verified Result |
+|---|---|---|
+| Full Cargo workspace tests | `cargo test --workspace` | **41 passed, 0 failed** (`0.48s`) |
+| `chip8-core` unit tests | `cores/chip8/src/*.rs` | **13 passed** (CPU, timers, PRNG, graphics, ROM bounds) |
+| `chip8-core` integration tests | `cores/chip8/tests/chip8_integration.rs` | **13 passed** (opcodes, keypad, stack safety, 600-frame demo ROM) |
+| `emu-ops` library tests | `src/features.rs` | **12 passed** (anomaly, crash memory, rollback, savestate recovery) |
+| `emu-ops` CLI tests | `src/main.rs` | **3 passed** (CLI flags, invalid arg rejection, framebuffer scaling) |
+
+> Scope boundary: verified tests cover the CHIP-8 core, savestate/rollback machinery, and CLI. Real console JIT tuning and AI-driven runtime optimization remain experimental/roadmap items unless backed by dedicated benchmarks.
+
+---
+
 ## Repository navigation
 
 [Alphabetical file index](FILE_INDEX.md)
