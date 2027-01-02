@@ -1,6 +1,7 @@
 use chip8_core::{Cpu, Graphics, Memory, BUILTIN_DEMO_ROM};
 use emu_ops::features::{
-    HealthDashboard, HealthTelemetry, PerfBudgetMonitor, PerformanceBudget,
+    AnomalyDetector, HealthDashboard, HealthTelemetry, PerfBudgetMonitor, PerformanceBudget,
+    RollingSaveStates, SaveState, SaveStateConfig, TelemetrySample,
 };
 use minifb::{Key, Window, WindowOptions};
 use std::env;
@@ -46,6 +47,7 @@ struct CliConfig {
     use_demo: bool,
     cycles_per_frame: usize,
     headless_frames: Option<u64>,
+    json_output: bool,
     show_help: bool,
 }
 
@@ -56,6 +58,7 @@ impl Default for CliConfig {
             use_demo: false,
             cycles_per_frame: DEFAULT_CYCLES_PER_FRAME,
             headless_frames: None,
+            json_output: false,
             show_help: false,
         }
     }
@@ -78,6 +81,9 @@ where
             }
             "--demo" => {
                 cfg.use_demo = true;
+            }
+            "--json" => {
+                cfg.json_output = true;
             }
             "--cycles-per-frame" => {
                 let raw = iter
@@ -244,33 +250,97 @@ fn run_headless(
     rom_label: &str,
     frames: u64,
     cycles_per_frame: usize,
+    json_output: bool,
     cpu: &mut Cpu,
     memory: &mut Memory,
     graphics: &mut Graphics,
-) {
+) -> (u32, usize, u64) {
     let keypad = [false; 16];
     let mut perf_monitor = PerfBudgetMonitor::new(PerformanceBudget::FixedFPS(TARGET_FPS));
     let mut health = HealthDashboard::new();
+    let mut anomaly = AnomalyDetector::new();
+    let mut save_states = RollingSaveStates::new(SaveStateConfig {
+        max_states: 8,
+        save_interval_secs: 1,
+        compression_enabled: false,
+    });
+    let mut proactive_recoveries: u64 = 0;
     let target_ms = 1000.0 / TARGET_FPS as f32;
     let start = Instant::now();
 
-    for _ in 0..frames {
+    for frame in 1..=frames {
         let frame_start = Instant::now();
         step_frame(cpu, memory, graphics, &keypad, cycles_per_frame);
         let compute_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         let paced_ms = compute_ms.max(target_ms);
-        update_telemetry(&mut perf_monitor, &mut health, paced_ms, compute_ms, target_ms);
+
+        anomaly.add_sample(TelemetrySample {
+            memory_allocation_rate: 0.0,
+            cache_miss_rate: 0.0,
+            frame_time_ms: paced_ms,
+            cpu_temp: 48.0,
+            gpu_utilization: 35.0,
+        });
+        let crash_prob = anomaly.predict_crash();
+
+        if save_states.update_frame(frame) {
+            let mut snap = SaveState::new(frame, memory.ram.to_vec());
+            if crash_prob < 0.25 {
+                snap.mark_stable();
+            }
+            save_states.push_state(snap);
+        }
+
+        if anomaly.should_trigger_proactive_recovery() {
+            if let Ok(recovered) = save_states.try_recovery() {
+                if recovered.state_data.len() == memory.ram.len() {
+                    memory.ram.copy_from_slice(&recovered.state_data);
+                    proactive_recoveries += 1;
+                }
+            }
+        }
+
+        perf_monitor.update(if paced_ms > 0.0 {
+            (1000.0 / paced_ms).min(TARGET_FPS as f32 * 2.0)
+        } else {
+            TARGET_FPS as f32
+        });
+        health.update(HealthTelemetry {
+            crash_prob,
+            frame_var: (paced_ms - target_ms).abs(),
+            cache_hit: 1.0,
+            audio_glitches: 0,
+            input_lag_ms: compute_ms,
+        });
     }
 
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
     let lit_pixels = count_lit_pixels(&graphics.display);
-    println!(
-        "EMU-OPS headless run complete: rom=\"{rom_label}\" frames={frames} \
-         cycles_per_frame={cycles_per_frame} pc=0x{:03X} lit_pixels={lit_pixels} \
-         health={}/100 elapsed={total_ms:.2}ms",
-        cpu.pc,
-        health.score()
-    );
+    let stats = save_states.get_stats();
+    let score = health.score();
+
+    if json_output {
+        let escaped_rom = rom_label.replace('\\', "\\\\").replace('"', "\\\"");
+        println!(
+            "{{\"rom\":\"{escaped_rom}\",\"frames\":{frames},\"cycles_per_frame\":{cycles_per_frame},\
+             \"pc\":\"0x{:03X}\",\"lit_pixels\":{lit_pixels},\"health_score\":{score},\
+             \"crash_probability\":{:.4},\"saved_states\":{},\"stable_states\":{},\
+             \"proactive_recoveries\":{proactive_recoveries},\"elapsed_ms\":{:.2}}}",
+            cpu.pc,
+            anomaly.predict_crash(),
+            stats.total_states,
+            stats.stable_states,
+            total_ms
+        );
+    } else {
+        println!(
+            "EMU-OPS headless run complete: rom=\"{rom_label}\" frames={frames} \
+             cycles_per_frame={cycles_per_frame} pc=0x{:03X} lit_pixels={lit_pixels} \
+             health={score}/100 states={} recoveries={proactive_recoveries} elapsed={total_ms:.2}ms",
+            cpu.pc, stats.total_states
+        );
+    }
+    (score, stats.total_states, proactive_recoveries)
 }
 
 fn run_windowed(
@@ -373,6 +443,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &rom_label,
             frames,
             cfg.cycles_per_frame,
+            cfg.json_output,
             &mut cpu,
             &mut memory,
             &mut graphics,
@@ -400,6 +471,7 @@ mod tests {
 
         let demo_cfg = parse_args([
             "--demo",
+            "--json",
             "--cycles-per-frame",
             "12",
             "--headless-frames",
@@ -407,6 +479,7 @@ mod tests {
         ])
         .unwrap();
         assert!(demo_cfg.use_demo);
+        assert!(demo_cfg.json_output);
         assert_eq!(demo_cfg.cycles_per_frame, 12);
         assert_eq!(demo_cfg.headless_frames, Some(60));
         assert_eq!(demo_cfg.rom_path, None);
@@ -414,6 +487,7 @@ mod tests {
         let rom_cfg = parse_args(["roms/tetris.ch8"]).unwrap();
         assert_eq!(rom_cfg.rom_path, Some(PathBuf::from("roms/tetris.ch8")));
         assert!(!rom_cfg.use_demo);
+        assert!(!rom_cfg.json_output);
     }
 
     #[test]
@@ -437,5 +511,19 @@ mod tests {
         assert_eq!(buffer[9 * WINDOW_WIDTH + 9], PIXEL_ON_COLOR);
         assert_eq!(buffer[10], PIXEL_OFF_COLOR);
         assert_eq!(buffer[10 * WINDOW_WIDTH + 20], PIXEL_ON_COLOR);
+    }
+
+    #[test]
+    fn headless_demo_captures_rolling_savestates_and_stays_healthy() {
+        let mut cpu = Cpu::new();
+        let mut memory = Memory::new();
+        let mut graphics = Graphics::new();
+        memory.load_rom(BUILTIN_DEMO_ROM).unwrap();
+
+        let (health, saved_states, recoveries) =
+            run_headless("builtin-demo", 180, 10, true, &mut cpu, &mut memory, &mut graphics);
+        assert!(health >= 80);
+        assert!(saved_states >= 2);
+        assert_eq!(recoveries, 0);
     }
 }
