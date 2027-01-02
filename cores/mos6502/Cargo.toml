@@ -1,0 +1,8 @@
+[package]
+name = "mos6502-core"
+version = "0.1.0"
+edition = "2021"
+description = "Cycle-accurate zero-unsafe MOS 6502 CPU core for EMU-OPS multi-architecture emulation"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
