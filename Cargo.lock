@@ -117,13 +117,14 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "emu-ops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chip8-core",
  "hex",
  "log",
  "minifb",
+ "mos6502-core",
  "serde",
  "serde_json",
  "sha2",
@@ -381,6 +382,13 @@ dependencies = [
  "wayland-protocols",
  "winapi",
  "x11-dl",
+]
+
+[[package]]
+name = "mos6502-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
